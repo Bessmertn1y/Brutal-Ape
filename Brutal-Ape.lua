@@ -445,23 +445,24 @@ local function buildMenu()
     local function colorFor(player,body,round)
         local char=player.Character
         local team=player.Team
-        if round[player] or round[body] or (char and round[char])
+        if round[player] or (body and round[body]) or (char and round[char])
             or round[tostring(player.UserId)] or round[player.Name]
             or (team and not player.Neutral and monsterRole(team.Name))
             or isMonster(player) or isMonster(char) or (body~=char and isMonster(body))
-            or (body.Parent and body.Parent.Name=="Monsters") then
+            or (body and body.Parent and body.Parent.Name=="Monsters") then
             return RED
         end
         -- У отделённой модели указатель на тело монстра может быть единственным
         -- признаком роли. Учитываем его только для той же видимой модели.
+        if not body then return BLUE end
         for _,root in ipairs({player,char}) do
             local ref=root:FindFirstChild("MonsterModel")
             if ref and ref:IsA("ObjectValue") and ref.Value==body then return RED end
         end
         return BLUE
     end
-    local function visiblePart(part)
-        return part and part:IsA("BasePart") and part.Transparency < 1 and part.LocalTransparencyModifier < 1
+    local function visiblePart(part,own)
+        return part and part:IsA("BasePart") and part.Transparency < 1 and (own or part.LocalTransparencyModifier < 1)
             and (part.Name ~= "HumanoidRootPart" or part:IsA("MeshPart"))
             and not part:FindFirstAncestorWhichIsA("Accessory")
             and not part:FindFirstAncestorWhichIsA("Tool")
@@ -534,6 +535,71 @@ local function buildMenu()
         return separateBody(player,char)
     end
 
+    -- У обычных обезьян одна геометрия тела. Цвет, текстура, ник и шапки не учитываются.
+    local function partMesh(part,own)
+        if not visiblePart(part,own) or part.Name=="Handle" then return nil end
+        return part:IsA("MeshPart") and part or part:FindFirstChildOfClass("SpecialMesh")
+    end
+    local torsoNames={"Body","UpperTorso","Torso"}
+    local function bodyMesh(model,own)
+        for _,name in ipairs(torsoNames) do
+            local mesh=partMesh(model:FindFirstChild(name),own)
+            if mesh then return mesh end
+        end
+        -- У нестандартного рига корпус может быть вложен или называться иначе.
+        local best,volume=nil,0
+        for _,part in ipairs(model:GetDescendants()) do
+            local mesh=partMesh(part,own)
+            if mesh then
+                local size=part.Size
+                local v=size.X*size.Y*size.Z
+                if v>volume then best,volume=mesh,v end
+            end
+        end
+        return best
+    end
+
+    -- Если игра не указала роль, ищем одно отличие от общего тела. Запоминаем
+    -- эталон в этом запуске, чтобы сравнение работало и в конце раунда один на один.
+    local regularMesh
+    local function monsterByBody(bodies)
+        local counts,owners={},{}
+        local function include(player,model)
+            local mesh=bodyMesh(model,player==me)
+            local id=mesh and mesh.MeshId
+            if not id or id=="" then return end
+            local key=id:match("^rbxassetid://(%d+)") or id:match("[?&]id=(%d+)") or id
+            if key=="0" then return end
+            counts[key]=(counts[key] or 0)+1
+            owners[key]=player
+        end
+        local mine=me.Character
+        if mine and mine:IsDescendantOf(World) then
+            local life=mine:FindFirstChildOfClass("Humanoid")
+            if not life or life.Health>0 then include(me,mine) end
+        end
+        for player,body in pairs(bodies) do include(player,body) end
+
+        local common
+        for key,n in pairs(counts) do
+            if n>=2 then
+                if common then return nil end
+                common=key
+            end
+        end
+        local normal=common or regularMesh
+        if not normal or not counts[normal] then return nil end
+        local different
+        for key,player in pairs(owners) do
+            if key~=normal then
+                if different then return nil end
+                different=player
+            end
+        end
+        regularMesh=normal
+        if different~=me then return different end
+    end
+
     local outlines = {}
     local effects = create("Folder",World,{Name=GUI_NAME.."_Outlines"})
     local function release(player)
@@ -560,14 +626,26 @@ local function buildMenu()
                 clear()
                 effects = create("Folder",World,{Name=GUI_NAME.."_Outlines"})
             end
-            local round=roundTargets()
-            for _,player in ipairs(Players:GetPlayers()) do
-                local body = target(player)
+            local round,roster=roundTargets(),Players:GetPlayers()
+            local bodies,colors={},{}
+            local roleKnown=false
+            for _,player in ipairs(roster) do
+                local body=target(player)
+                bodies[player]=body
+                colors[player]=colorFor(player,body or player.Character,round)
+                if colors[player]==RED then roleKnown=true end
+            end
+            if not roleKnown then
+                local monster=monsterByBody(bodies)
+                if monster then colors[monster]=RED end
+            end
+            for _,player in ipairs(roster) do
+                local body = bodies[player]
                 local h = outlines[player]
                 if not body then
                     release(player)
                 else
-                    local color=colorFor(player,body,round)
+                    local color=colors[player]
                     if not h or h.Parent ~= effects then
                         release(player)
                         h = create("Highlight",effects,{

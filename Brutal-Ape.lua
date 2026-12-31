@@ -203,7 +203,7 @@ local function buildMenu()
     local preview = box(espPage,"Preview",0,0,264,252,white,17)
     shade(preview,rgb(23,48,65),rgb(14,27,45),82)
     border(preview,rgb(50,85,106))
-    text(preview,"Heading","Предпросмотр",17,10,205,28,17,ink,bold)
+    local previewHeading=text(preview,"Heading","Предпросмотр",17,10,205,28,17,ink,bold)
     local screen = box(preview,"Grid",16,47,232,188)
     local screenZoom = create("UIScale",screen,{Scale=1})
     local grid, bracket = rgb(33,59,78), rgb(96,168,192)
@@ -296,7 +296,7 @@ local function buildMenu()
         end
     end
     text(toggle,"Heading","Подсветка тел",68,15,204,26,21,ink,bold)
-    text(toggle,"Targets","Игроки и монстр",68,45,263,24,15,muted)
+    local targetsLabel=text(toggle,"Targets","Игроки и монстр",68,45,263,24,15,muted)
     local track = box(toggle,"Track",280,22,51,29,mint,15,2)
     local knob = box(track,"Knob",26,4,21,21,dark,11,2)
     local divider = box(settings,"Divider",19,86,312,1,lineColor)
@@ -311,7 +311,14 @@ local function buildMenu()
     end
     local playerSample,playerRim=swatch("PlayerSample","Игрок",90,BLUE)
     local monsterSample,monsterRim=swatch("MonsterSample","Монстр",206,RED)
+    local monsterPreview,decision,details=false,"Монстр не найден",""
+    local function showDecision()
+        previewHeading.Text=monsterPreview and decision or "Предпросмотр"
+        targetsLabel.Text=monsterPreview and details or "Игроки и монстр"
+    end
     local function sampleRole(monster)
+        monsterPreview=monster
+        showDecision()
         local color = monster and RED or BLUE
         for _,part in ipairs(previewEdge:GetChildren()) do
             if part:IsA("Frame") then part.BackgroundColor3=color end
@@ -445,9 +452,11 @@ local function buildMenu()
     local function colorFor(player,body,round)
         local char=player.Character
         local team=player.Team
+        local life=char and char:FindFirstChildOfClass("Humanoid")
         if round[player] or (body and round[body]) or (char and round[char])
             or round[tostring(player.UserId)] or round[player.Name]
             or (team and not player.Neutral and monsterRole(team.Name))
+            or (life and (round[life] or isMonster(life)))
             or isMonster(player) or isMonster(char) or (body~=char and isMonster(body))
             or (body and body.Parent and body.Parent.Name=="Monsters") then
             return RED
@@ -535,43 +544,138 @@ local function buildMenu()
         return separateBody(player,char)
     end
 
-    -- У обычных обезьян одна геометрия тела. Цвет, текстура, ник и шапки не учитываются.
-    local function partMesh(part,own)
-        if not visiblePart(part,own) or part.Name=="Handle" then return nil end
-        return part:IsA("MeshPart") and part or part:FindFirstChildOfClass("SpecialMesh")
-    end
-    local torsoNames={"Body","UpperTorso","Torso"}
-    local function bodyMesh(model,own)
-        for _,name in ipairs(torsoNames) do
-            local mesh=partMesh(model:FindFirstChild(name),own)
-            if mesh then return mesh end
-        end
-        -- У нестандартного рига корпус может быть вложен или называться иначе.
-        local best,volume=nil,0
+    -- Сравниваем видимые части рига. Добавленная шапка не заменяет руку или голову.
+    local torso={Body=true,UpperTorso=true,Torso=true}
+    local cosmetic={Accessories=true,Hats=true,Cosmetics=true,Accessory=true,Hat=true}
+    local monsterRigs={MonsterRig=true,MonsterModel=true,MonsterCharacter=true,MonsterBody=true}
+    local function profileOf(model,own)
+        local profile={meshes={},shapes={},main={}}
+        local roles={}
+        local main,volume,pending=nil,-1,false
         for _,part in ipairs(model:GetDescendants()) do
-            local mesh=partMesh(part,own)
-            if mesh then
-                local size=part.Size
-                local v=size.X*size.Y*size.Z
-                if v>volume then best,volume=mesh,v end
+            if not visiblePart(part,own) or part.Name=="Handle" then continue end
+            local parent=part.Parent
+            local skip,marked=false,false
+            while parent and parent~=model do
+                if cosmetic[parent.Name] or parent:IsA("Hat") then skip=true break end
+                if parent:IsA("Model") then
+                    if roles[parent]==nil then
+                        roles[parent]=monsterRigs[parent.Name] or monsterRole(parent.Name) or isMonster(parent)
+                    end
+                    if roles[parent] then marked=true end
+                end
+                parent=parent.Parent
             end
+            if skip then continue end
+            if marked or monsterRigs[part.Name] then profile.marked=true end
+
+            local size=part.Size
+            local v=size and size.X*size.Y*size.Z or 0
+            if size and math.max(size.X,size.Y,size.Z)>=0.45 then
+                local x,y,z=math.round(size.X*10),math.round(size.Y*10),math.round(size.Z*10)
+                profile.shapes[x.."/"..y.."/"..z]=true
+            end
+            local mesh=part:IsA("MeshPart") and part or part:FindFirstChildOfClass("SpecialMesh")
+            if not mesh then continue end
+            local id=mesh.MeshId
+            local core=torso[part.Name] and part.Parent==model
+            if not id or id=="" or id=="rbxassetid://0" then
+                if core and part:IsA("MeshPart") then pending=true end
+                continue
+            end
+            local key=id:match("^rbxassetid://(%d+)") or id:match("[?&]id=(%d+)") or id
+            if key=="0" then continue end
+            profile.meshes[key]=true
+            if core then v=math.huge end
+            if v>volume then main,volume=key,v end
         end
-        return best
+        if pending then
+            -- Во время подгрузки корпуса отдельная голова не является новым телом.
+            table.clear(profile.meshes)
+            profile.pending=true
+        elseif main then
+            profile.main[main]=true
+        end
+        return profile
     end
 
-    -- Если игра не указала роль, ищем одно отличие от общего тела. Запоминаем
-    -- эталон в этом запуске, чтобы сравнение работало и в конце раунда один на один.
-    local regularMesh
+    -- Ищем заменённые детали, а не просто редкие дополнения к обычной модели.
+    -- Для финала один на один оставляем в памяти признаки, общие для большинства.
+    local standards={}
+    local function difference(profiles,field)
+        local freq,n,types={},0,0
+        for _,profile in pairs(profiles) do
+            local set=profile[field]
+            if not next(set) then continue end
+            n+=1
+            for key in pairs(set) do
+                if not freq[key] then types+=1 end
+                freq[key]=(freq[key] or 0)+1
+            end
+        end
+        if n<2 then return nil,types end
+        local normal=standards[field]
+        if n>=3 or not normal then
+            local common={}
+            -- Свои руки от первого лица могут выглядеть иначе. При равном числе
+            -- учитываем большинство остальных, если наша модель не входит во вторую группу.
+            local mine=profiles[me] and profiles[me][field]
+            local separateView=n>=4 and mine and next(mine)~=nil
+            if separateView then
+                for key in pairs(mine) do
+                    if freq[key]*2==n then separateView=false break end
+                end
+            end
+            for key,count in pairs(freq) do
+                if n==2 and count==1 then return nil,types end
+                if count*2>n or (separateView and count*2==n and not mine[key]) then common[key]=true end
+            end
+            if not next(common) then return nil,types end
+            normal=common
+        end
+        local candidate,top,second,matching=nil,0,0,0
+        for player,profile in pairs(profiles) do
+            local set=profile[field]
+            if not next(set) then continue end
+            local lost,new=0,0
+            for key in pairs(normal) do
+                if not set[key] then lost+=1 end
+            end
+            if lost==0 then
+                matching+=1
+            elseif player~=me then
+                for key in pairs(set) do
+                    if not normal[key] and freq[key]==1 then new+=1 end
+                end
+                local score=math.min(lost,new)
+                if score>top then
+                    candidate,top,second=player,score,top
+                elseif score>second then
+                    second=score
+                end
+            end
+        end
+        if matching>=2 then standards[field]=normal end
+        if matching==0 or top==0 or top<2*second then return nil,types end
+        return candidate,types
+    end
+
     local function monsterByBody(bodies)
-        local counts,owners={},{}
+        local profiles={}
+        local loaded=false
+        local marked,reds,byRig,byTeam=0,0,nil,nil
         local function include(player,model)
-            local mesh=bodyMesh(model,player==me)
-            local id=mesh and mesh.MeshId
-            if not id or id=="" then return end
-            local key=id:match("^rbxassetid://(%d+)") or id:match("[?&]id=(%d+)") or id
-            if key=="0" then return end
-            counts[key]=(counts[key] or 0)+1
-            owners[key]=player
+            local profile=profileOf(model,player==me)
+            profiles[player]=profile
+            if next(profile.main) then loaded=true end
+            if profile.marked then marked+=1 byRig=player end
+            local team=player.Team
+            local paint=team and not player.Neutral and (team.TeamColor or player.TeamColor)
+            local color=paint and paint.Color
+            if color and color.R>0.50 and color.G<color.R*0.55 and color.B<color.R*0.6 then
+                reds+=1
+                byTeam=player
+            end
         end
         local mine=me.Character
         if mine and mine:IsDescendantOf(World) then
@@ -579,25 +683,21 @@ local function buildMenu()
             if not life or life.Health>0 then include(me,mine) end
         end
         for player,body in pairs(bodies) do include(player,body) end
-
-        local common
-        for key,n in pairs(counts) do
-            if n>=2 then
-                if common then return nil end
-                common=key
+        if marked==1 then return byRig,"По модели персонажа" end
+        if reds==1 then return byTeam,"По цвету команды" end
+        if loaded then
+            for _,profile in pairs(profiles) do
+                if profile.pending then table.clear(profile.shapes) end
             end
         end
-        local normal=common or regularMesh
-        if not normal or not counts[normal] then return nil end
-        local different
-        for key,player in pairs(owners) do
-            if key~=normal then
-                if different then return nil end
-                different=player
-            end
+        local byMesh,meshes=difference(profiles,"meshes")
+        local byShape,shapes=difference(profiles,"shapes")
+        local byMain,mains=difference(profiles,"main")
+        local result=byMesh or byShape or byMain
+        if result then
+            return result,byMesh and "По модели и частям тела" or (byShape and "По размерам частей тела" or "По модели корпуса")
         end
-        regularMesh=normal
-        if different~=me then return different end
+        return nil,"Корпуса "..mains.." · сетки "..meshes.." · формы "..shapes
     end
 
     local outlines = {}
@@ -621,6 +721,7 @@ local function buildMenu()
         local count = 0
         if not isOn or opacity == 0 then
             clear()
+            decision,details="Предпросмотр",isOn and "Контур скрыт" or "Подсветка выключена"
         else
             if not effects.Parent then
                 clear()
@@ -628,17 +729,19 @@ local function buildMenu()
             end
             local round,roster=roundTargets(),Players:GetPlayers()
             local bodies,colors={},{}
-            local roleKnown=false
+            local monster,source=nil,"По роли в игре"
             for _,player in ipairs(roster) do
                 local body=target(player)
                 bodies[player]=body
                 colors[player]=colorFor(player,body or player.Character,round)
-                if colors[player]==RED then roleKnown=true end
+                if (body or player==me) and colors[player]==RED then monster=player end
             end
-            if not roleKnown then
-                local monster=monsterByBody(bodies)
+            if not monster then
+                monster,source=monsterByBody(bodies)
                 if monster then colors[monster]=RED end
             end
+            decision=monster==me and "Монстр — ты" or (monster and "Монстр найден" or "Монстр не найден")
+            details=source
             for _,player in ipairs(roster) do
                 local body = bodies[player]
                 local h = outlines[player]
@@ -665,6 +768,7 @@ local function buildMenu()
                 if player.Parent ~= Players then release(player) end
             end
         end
+        if monsterPreview then showDecision() end
         counter.Text = tostring(count)
         state.Text = stateMessage()
     end

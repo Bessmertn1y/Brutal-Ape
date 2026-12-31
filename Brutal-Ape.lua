@@ -867,10 +867,10 @@ local function intro()
             buildMenu()
             return
         end
-        local size = stage.AbsoluteSize
+        local size = World.CurrentCamera and World.CurrentCamera.ViewportSize or stage.AbsoluteSize
         local fade = math.clamp(math.min(age,duration-age)/0.28,0,1)
         fade = fade*fade*(3-2*fade)
-        scale.Scale = math.clamp(math.min((size.X-28)/426,(size.Y-28)/500),0.2,0.85)*(0.96+0.04*fade)
+        scale.Scale = 0.5*math.clamp(math.min((size.X-28)/426,(size.Y-28)/500),0.25,1)*(0.96+0.04*fade)
         splash.Position = UDim2.new(0.5,0,0.5,14*(1-fade))
         splash.GroupTransparency,backdrop.BackgroundTransparency=1-fade,1-fade*0.76
         edge.UIGradient.Rotation = 22+age*60
